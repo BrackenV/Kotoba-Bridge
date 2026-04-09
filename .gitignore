@@ -1,0 +1,7 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+session_defaults.json
+voice_profile.json
+app_config.json
