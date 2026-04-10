@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 
 import openai
 
@@ -42,18 +43,35 @@ class Translator:
             "Reply with only the final rewritten line — no quotes, labels, or explanation."
         )
 
-    def translate_text(self, text: str, language: str) -> str:
+    def translate_text(
+        self,
+        text: str,
+        language: str,
+        *,
+        previous_utterances: Sequence[str] | None = None,
+    ) -> str:
         if not text.strip():
             return ""
         target = (language or "").strip()
+        prev = [str(x).strip() for x in (previous_utterances or []) if str(x).strip()]
+        context_block = ""
+        if prev:
+            context_lines = "\n".join(f"- {line}" for line in prev[-3:])
+            context_block = (
+                "Conversation context (previous utterances, oldest to newest):\n"
+                f"{context_lines}\n\n"
+            )
         user_content = (
             f"Target output mode: {target}.\n"
             "Rules:\n"
             "- If the target output mode is a style/persona (not a language), keep output in the "
             "same language as the input.\n"
             "- If the target output mode is a language, translate into that language.\n"
+            "- Use conversation context only to resolve references and keep flow natural.\n"
+            "- Output only the rewritten current utterance, not any prior lines.\n"
             "- Preserve meaning and keep it concise for spoken chat.\n\n"
-            f"Text to rewrite:\n{text.strip()}"
+            f"{context_block}"
+            f"Current utterance to rewrite:\n{text.strip()}"
         )
         resp = self._client.responses.create(
             model=self.model,

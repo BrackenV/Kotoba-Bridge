@@ -7,6 +7,7 @@ import os
 import sys
 import threading
 import traceback
+import html
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
@@ -201,7 +202,7 @@ def _default_voice_profile_strictness() -> float:
 
 
 class VoiceProfileDialog(QDialog):
-    """Separate panel to record and save a mic voice profile from a fixed sentence."""
+    """Separate panel to record and save a mic voice profile from multiple phrases."""
 
     _record_done = Signal(bool, str)
 
@@ -214,15 +215,19 @@ class VoiceProfileDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(
             QLabel(
-                "Read this sentence naturally while recording:\n"
-                "\"Hello, this is my voice calibration sentence for mic filtering.\"\n\n"
-                "The app stores frequency characteristics and can then filter non-matching speech/noise."
+                "Read these five lines naturally while recording:\n"
+                "1) Hello everyone, nice to meet you.\n"
+                "2) I am speaking clearly so the mic filter learns my voice.\n"
+                "3) Could you repeat that one more time, please?\n"
+                "4) Thanks, I will translate what I hear in just a moment.\n"
+                "5) Let us keep chatting and have a great time.\n\n"
+                "The app stores voice frequency characteristics and can then filter non-matching speech/noise."
             )
         )
         self._status = QLabel(self._profile_status_text())
         self._status.setWordWrap(True)
         layout.addWidget(self._status)
-        self._btn_record = QPushButton("Record profile (5s)")
+        self._btn_record = QPushButton("Record profile (20s)")
         self._btn_record.clicked.connect(self._on_record)
         layout.addWidget(self._btn_record)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -242,7 +247,7 @@ class VoiceProfileDialog(QDialog):
             return
         self._recording = True
         self._btn_record.setEnabled(False)
-        self._status.setText("Recording... speak the calibration sentence now.")
+        self._status.setText("Recording... speak all five calibration lines now.")
         dev = self._mic_device_getter()
         threading.Thread(
             target=self._record_worker,
@@ -254,7 +259,7 @@ class VoiceProfileDialog(QDialog):
     def _record_worker(self, mic_dev: int | None) -> None:
         try:
             sr = 16000
-            seconds = 5.0
+            seconds = 20.0
             n = max(1, int(round(sr * seconds)))
             data = sd.rec(
                 n,
@@ -290,6 +295,7 @@ class SessionEmitter(QObject):
     backlog_changed = Signal(int)
     mic_transcript = Signal(str)
     mic_translation = Signal(str)
+    mic_context_preview = Signal(str, str)
     game_transcript = Signal(str)
     game_translation = Signal(str, float)
     session_finished = Signal()
@@ -323,7 +329,7 @@ class SessionWindow(QWidget):
         self._vad_speaking_visual: bool = False
 
         self.setWindowTitle("VRChat realtime translation")
-        self.setMinimumSize(960, 560)
+        self.setMinimumSize(1080, 830)
 
         root = QHBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -508,8 +514,19 @@ class SessionWindow(QWidget):
         self._vad_label.setMinimumHeight(48)
         self._queue_label = QLabel("Sentences queued: 0")
         self._queue_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._context_label = QLabel(
+            "<b>Mic translator context</b><br>"
+            "<span style='color:#95a5a6;'>Remembered previous utterances appear here.</span>"
+        )
+        self._context_label.setWordWrap(True)
+        self._context_label.setTextFormat(Qt.TextFormat.RichText)
+        self._context_label.setStyleSheet(
+            "background-color: #1f2933; color: #ecf0f1; "
+            "padding: 8px; border-radius: 6px;"
+        )
         status_l.addWidget(self._vad_label)
         status_l.addWidget(self._queue_label)
+        status_l.addWidget(self._context_label)
         center_l.addWidget(status)
         center_l.addStretch(1)
 
@@ -556,6 +573,7 @@ class SessionWindow(QWidget):
         emitter.backlog_changed.connect(self._apply_backlog)
         emitter.mic_transcript.connect(self._append_mic_heard)
         emitter.mic_translation.connect(self._append_mic_tr)
+        emitter.mic_context_preview.connect(self._apply_mic_context_preview)
         emitter.game_transcript.connect(self._append_game_heard)
         emitter.game_translation.connect(self._game_typewriter.enqueue)
         emitter.session_finished.connect(self._on_session_finished)
@@ -700,6 +718,7 @@ class SessionWindow(QWidget):
         self._mic_tr.clear()
         self._game_heard.clear()
         self._game_typewriter.reset_for_new_session()
+        self._apply_mic_context_preview("", "")
 
     @Slot()
     def _on_refresh_devices(self) -> None:
@@ -733,6 +752,7 @@ class SessionWindow(QWidget):
         self._btn_clear_text.setEnabled(False)
         self._btn_save_defaults.setEnabled(False)
         self._game_typewriter.reset_for_new_session()
+        self._apply_mic_context_preview("", "")
         em = self._emitter
         run_fn = self._run_session_fn
         stop_ev = self._stop_event
@@ -744,6 +764,7 @@ class SessionWindow(QWidget):
                     mic_backlog_callback=em.notify_backlog,
                     mic_transcript_callback=em.mic_transcript.emit,
                     mic_translation_callback=em.mic_translation.emit,
+                    mic_context_callback=em.mic_context_preview.emit,
                     game_transcript_callback=em.game_transcript.emit,
                     game_translation_callback=em.game_translation.emit,
                     mic_target_language=lang,
@@ -844,6 +865,30 @@ class SessionWindow(QWidget):
     @Slot(str)
     def _append_game_heard(self, text: str) -> None:
         self._game_heard.appendPlainText(text)
+
+    @Slot(str, str)
+    def _apply_mic_context_preview(self, previous_text: str, current_text: str) -> None:
+        """Render remembered mic utterances and current utterance with distinct colors."""
+        prev_lines = [ln.strip() for ln in (previous_text or "").splitlines() if ln.strip()]
+        if prev_lines:
+            prev_html = "<br>".join(
+                f"<span style='color:#95a5a6;'>&bull; {html.escape(line)}</span>"
+                for line in prev_lines
+            )
+        else:
+            prev_html = "<span style='color:#95a5a6;'>(No remembered prior utterances yet)</span>"
+        current_html = (
+            f"<span style='color:#7dd3fc;'>{html.escape((current_text or '').strip())}</span>"
+            if (current_text or "").strip()
+            else "<span style='color:#7dd3fc;'>(No current utterance)</span>"
+        )
+        self._context_label.setText(
+            "<b>Mic translator context</b><br>"
+            "<span style='color:#95a5a6;'>Remembered:</span><br>"
+            f"{prev_html}<br><br>"
+            "<span style='color:#7dd3fc;'>Current utterance:</span><br>"
+            f"{current_html}"
+        )
 
 def _select_data(combo: QComboBox, value: object) -> None:
     """Restore selection by item ``data`` after repopulating a combo box."""

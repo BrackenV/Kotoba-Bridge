@@ -7,6 +7,7 @@ import queue
 import threading
 import time
 import traceback
+from collections import deque
 from collections.abc import Callable
 
 import numpy as np
@@ -44,6 +45,7 @@ def run_utterance_transcription_loop(
     mic_backlog_callback: Callable[[int], None] | None = None,
     mic_transcript_callback: Callable[[str], None] | None = None,
     mic_translation_callback: Callable[[str], None] | None = None,
+    mic_context_callback: Callable[[str, str], None] | None = None,
 ) -> None:
     """
     Mic path: poll blocks, utterance detect, enqueue segments for a worker thread
@@ -81,6 +83,8 @@ def run_utterance_transcription_loop(
     last_vad: bool | None = None
     # Monotonic deadline: next chatbox line must not send until this time (from previous utterance audio length).
     _chatbox_earliest_send_monotonic = 0.0
+    mic_context_window = max(0, int(os.getenv("MIC_TRANSLATION_CONTEXT_WINDOW", "3")))
+    recent_mic_utterances: deque[str] = deque(maxlen=mic_context_window)
 
     def _defer_clear_dots_if_no_follow_up_speech() -> None:
         """
@@ -181,7 +185,17 @@ def run_utterance_transcription_loop(
                     mic_transcript_callback(text)
                 except Exception:
                     pass
-            translated = translator.translate_text(text, target_language)
+            prev_context = list(recent_mic_utterances)
+            if mic_context_callback is not None:
+                try:
+                    mic_context_callback("\n".join(prev_context), text)
+                except Exception:
+                    pass
+            translated = translator.translate_text(
+                text,
+                target_language,
+                previous_utterances=prev_context,
+            )
             if not translated:
                 tprint("[translate] Empty response from API (check model and key).")
                 if idle_dots is not None:
@@ -193,6 +207,7 @@ def run_utterance_transcription_loop(
                     mic_translation_callback(translated)
                 except Exception:
                     pass
+            recent_mic_utterances.append(text.strip())
             use_min_display = os.getenv("CHATBOX_MIN_DISPLAY_ENABLED", "1").strip().lower() not in (
                 "0",
                 "false",
