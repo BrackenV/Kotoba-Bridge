@@ -7,10 +7,12 @@ from pathlib import Path
 
 import numpy as np
 
+from vrc_rt.runtime_paths import app_runtime_dir
+
 
 def profile_path() -> Path:
     """Return the JSON file path used for the saved mic voice profile."""
-    return Path(__file__).resolve().parent.parent / "voice_profile.json"
+    return app_runtime_dir() / "voice_profile.json"
 
 
 def _frame_signal(

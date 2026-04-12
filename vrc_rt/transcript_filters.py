@@ -6,6 +6,7 @@ import re
 
 # Tokens that are only stalling / hesitation when every word in the clip is one of these.
 # Do not add words that often start real sentences (e.g. "well", "so") unless standing alone is safe.
+
 _FILLER_EXACT: frozenset[str] = frozenset(
     {
         "uh",
@@ -121,13 +122,11 @@ def transcript_should_skip_translation(text: str) -> bool:
     """
     Return True if Whisper output should not be sent to the translation API (mic + game paths).
 
-    Skips: any 'thank you'; lone \"you\"; utterances that are nothing but hesitation
+    Skips: lone "you"; utterances that are nothing but hesitation
     tokens (uh, um, erm, e, …); and known ASR noise phrases (e.g. Korean news bleed).
     """
     stripped = text.strip()
     if not stripped:
-        return True
-    if "thank you" in stripped.lower():
         return True
     if _transcript_is_solitary_you(stripped):
         return True

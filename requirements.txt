@@ -1,0 +1,7 @@
+# Python 3.11+ recommended. Pin versions locally if you need reproducible builds.
+numpy
+sounddevice
+soundcard
+openai
+python-osc
+PySide6

@@ -28,7 +28,7 @@ python -m venv .venv
 
 ```powershell
 pip install --upgrade pip
-pip install numpy sounddevice soundcard openai python-osc PySide6
+pip install -r requirements.txt
 ```
 
 3. Start the app:

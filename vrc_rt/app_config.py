@@ -6,10 +6,12 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from vrc_rt.runtime_paths import app_runtime_dir
+
 
 def app_config_path() -> Path:
     """Return the project-local app config path."""
-    return Path(__file__).resolve().parent.parent / "app_config.json"
+    return app_runtime_dir() / "app_config.json"
 
 
 @dataclass(slots=True)

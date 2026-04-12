@@ -5,3 +5,24 @@ __pycache__/
 session_defaults.json
 voice_profile.json
 app_config.json
+
+# PyInstaller / local packaging output
+build/
+dist/
+*.exe
+
+# Tooling / caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+*.egg-info/
+
+# OS / editor
+*.tmp
+Thumbs.db
+Desktop.ini
+
+# Local scratch (not part of the app)
+/test.py

@@ -15,8 +15,8 @@ from pathlib import Path
 import numpy as np
 import sounddevice as sd
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import QEasingCurve, QObject, QPropertyAnimation, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QCloseEvent, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QMessageBox,
     QDoubleSpinBox,
+    QGraphicsOpacityEffect,
     QSpinBox,
     QSplitter,
     QTabWidget,
@@ -41,6 +42,7 @@ from PySide6.QtWidgets import (
 
 from vrc_rt.devices import list_input_device_entries, list_loopback_playback_names
 from vrc_rt.app_config import AppConfig, load_app_config, save_app_config
+from vrc_rt.runtime_paths import app_runtime_dir
 from vrc_rt.voice_profile import (
     build_profile_from_audio,
     load_profile,
@@ -51,13 +53,122 @@ from vrc_rt.voice_profile import (
 
 def _session_defaults_path() -> Path:
     """Path for persisted session defaults (UI tunables/device choices)."""
-    return Path(__file__).resolve().parent.parent / "session_defaults.json"
+    return app_runtime_dir() / "session_defaults.json"
 
 
 def _load_openai_ui_config() -> AppConfig:
     """Load OpenAI-related config values saved from the UI."""
     return load_app_config()
 
+
+class LoadingThrobber(QWidget):
+    """Simple three-dot loading indicator for startup transitions."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._active_index = 0
+        self._timer = QTimer(self)
+        self._timer.setInterval(220)
+        self._timer.timeout.connect(self._on_tick)
+        self.setFixedSize(54, 18)
+
+    def start(self) -> None:
+        self._active_index = 0
+        self._timer.start()
+        self.update()
+
+    def stop(self) -> None:
+        self._timer.stop()
+        self.update()
+
+    @Slot()
+    def _on_tick(self) -> None:
+        self._active_index = (self._active_index + 1) % 3
+        self.update()
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        active = QColor("#ecf0f1")
+        inactive = QColor("#6b7280")
+        y = self.height() / 2.0
+        for idx, x in enumerate((9.0, 27.0, 45.0)):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(active if idx == self._active_index else inactive)
+            radius = 5.0 if idx == self._active_index else 3.5
+            painter.drawEllipse(int(x - radius), int(y - radius), int(radius * 2), int(radius * 2))
+
+
+class StartupLoadingOverlay(QWidget):
+    """Compact loading panel shown under the mic status box while startup completes."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(
+            "background-color: rgba(17, 24, 39, 238);"
+            "border: 1px solid rgba(148, 163, 184, 90);"
+            "border-radius: 14px;"
+        )
+        self._opacity = QGraphicsOpacityEffect(self)
+        self._opacity.setOpacity(1.0)
+        self.setGraphicsEffect(self._opacity)
+        self._fade = QPropertyAnimation(self._opacity, b"opacity", self)
+        self._fade.setDuration(380)
+        self._fade.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._fade.finished.connect(self._on_fade_finished)
+        self._fading_out = False
+
+        card_layout = QVBoxLayout(self)
+        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setSpacing(8)
+
+        title = QLabel("Starting session")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setStyleSheet("color: #f8fafc; font-size: 14px; font-weight: 600;")
+        card_layout.addWidget(title)
+
+        self._throbber = LoadingThrobber()
+        card_layout.addWidget(self._throbber, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        msg = QLabel("Loading AI models and voice recognition models, please wait a moment.")
+        msg.setWordWrap(True)
+        msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        msg.setStyleSheet("color: #cbd5e1; font-size: 12px;")
+        card_layout.addWidget(msg)
+        self.hide()
+
+    def show_loading(self) -> None:
+        self._fading_out = False
+        self._fade.stop()
+        self._opacity.setOpacity(1.0)
+        self._throbber.start()
+        self.show()
+
+    def fade_out(self) -> None:
+        if not self.isVisible() or self._fading_out:
+            return
+        self._fading_out = True
+        self._throbber.stop()
+        self._fade.stop()
+        self._fade.setStartValue(float(self._opacity.opacity()))
+        self._fade.setEndValue(0.0)
+        self._fade.start()
+
+    def force_hide(self) -> None:
+        self._fade.stop()
+        self._throbber.stop()
+        self._fading_out = False
+        self._opacity.setOpacity(0.0)
+        self.hide()
+
+    @Slot()
+    def _on_fade_finished(self) -> None:
+        if self._fading_out:
+            self.hide()
+            self._opacity.setOpacity(1.0)
+            self._fading_out = False
 
 class GameTranslationTypewriter(QObject):
     """
@@ -291,6 +402,7 @@ class VoiceProfileDialog(QDialog):
 class SessionEmitter(QObject):
     """Thread-safe: pipeline threads emit lines; UI updates via Qt signals."""
 
+    session_audio_ready = Signal()
     voice_changed = Signal(bool)
     backlog_changed = Signal(int)
     mic_transcript = Signal(str)
@@ -307,6 +419,10 @@ class SessionEmitter(QObject):
     def notify_backlog(self, pending: int) -> None:
         """Utterances queued for Whisper + translate + send (including in flight)."""
         self.backlog_changed.emit(pending)
+
+    def notify_session_audio_ready(self) -> None:
+        """Signals that capture/workers are running and audio can start flowing."""
+        self.session_audio_ready.emit()
 
 
 class SessionWindow(QWidget):
@@ -327,6 +443,7 @@ class SessionWindow(QWidget):
         self._stop_event: threading.Event | None = None
         self._session_thread: threading.Thread | None = None
         self._vad_speaking_visual: bool = False
+        self._startup_overlay: StartupLoadingOverlay | None = None
 
         self.setWindowTitle("VRChat realtime translation")
         self.setMinimumSize(1080, 830)
@@ -528,6 +645,8 @@ class SessionWindow(QWidget):
         status_l.addWidget(self._queue_label)
         status_l.addWidget(self._context_label)
         center_l.addWidget(status)
+        self._startup_overlay = StartupLoadingOverlay(center)
+        center_l.addWidget(self._startup_overlay)
         center_l.addStretch(1)
 
         # --- Right: translations (mic + speakers) ---
@@ -569,6 +688,7 @@ class SessionWindow(QWidget):
         main_split.setSizes([420, 340, 420])
         root.addWidget(main_split, stretch=1)
 
+        emitter.session_audio_ready.connect(self._on_session_audio_ready)
         emitter.voice_changed.connect(self._apply_vad)
         emitter.backlog_changed.connect(self._apply_backlog)
         emitter.mic_transcript.connect(self._append_mic_heard)
@@ -753,6 +873,8 @@ class SessionWindow(QWidget):
         self._btn_save_defaults.setEnabled(False)
         self._game_typewriter.reset_for_new_session()
         self._apply_mic_context_preview("", "")
+        if self._startup_overlay is not None:
+            self._startup_overlay.show_loading()
         em = self._emitter
         run_fn = self._run_session_fn
         stop_ev = self._stop_event
@@ -760,6 +882,7 @@ class SessionWindow(QWidget):
         def worker() -> None:
             try:
                 run_fn(
+                    session_audio_ready_callback=em.notify_session_audio_ready,
                     voice_activity_callback=em.notify_voice,
                     mic_backlog_callback=em.notify_backlog,
                     mic_transcript_callback=em.mic_transcript.emit,
@@ -785,6 +908,12 @@ class SessionWindow(QWidget):
         self._session_thread.start()
 
     @Slot()
+    def _on_session_audio_ready(self) -> None:
+        """Fade out the startup overlay once capture and workers are live."""
+        if self._startup_overlay is not None:
+            self._startup_overlay.fade_out()
+
+    @Slot()
     def _on_stop(self) -> None:
         """Signal the session thread to shut down capture and workers."""
         if self._stop_event is not None:
@@ -793,6 +922,8 @@ class SessionWindow(QWidget):
     @Slot()
     def _on_session_finished(self) -> None:
         """Re-enable controls after the session thread returns."""
+        if self._startup_overlay is not None:
+            self._startup_overlay.force_hide()
         self._game_typewriter.flush_and_stop()
         self._btn_start.setEnabled(True)
         self._btn_stop.setEnabled(False)

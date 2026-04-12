@@ -8,6 +8,7 @@ from collections.abc import Callable
 import openai
 import sys
 import threading
+import subprocess
 
 from vrc_rt.audio_listener import AudioListener
 from vrc_rt.app_config import load_app_config
@@ -130,6 +131,7 @@ def _voice_profile_strictness_from_env() -> float:
 def _run_session(
     *,
     voice_activity_callback: Callable[[bool], None] | None = None,
+    session_audio_ready_callback: Callable[[], None] | None = None,
     mic_backlog_callback: Callable[[int], None] | None = None,
     mic_transcript_callback: Callable[[str], None] | None = None,
     mic_translation_callback: Callable[[str], None] | None = None,
@@ -398,6 +400,11 @@ def _run_session(
     mic_worker.start()
     if game_worker is not None:
         game_worker.start()
+    if session_audio_ready_callback is not None:
+        try:
+            session_audio_ready_callback()
+        except Exception:
+            pass
 
     if stop_event is not None:
         stop_event.wait()
@@ -426,12 +433,34 @@ def run() -> None:
 
             run_with_mic_status_window(_run_session)
             return
-        except ImportError as e:
+        except Exception as e:
+            if sys.platform == "win32" and getattr(sys, "frozen", False):
+                args = [sys.executable, *sys.argv[1:], "--no-gui"]
+                env = os.environ.copy()
+                env["VRC_RT_GUI_FALLBACK_REASON"] = str(e)
+                try:
+                    subprocess.Popen(
+                        args,
+                        env=env,
+                        close_fds=True,
+                        creationflags=(
+                            subprocess.CREATE_NEW_CONSOLE
+                            | subprocess.CREATE_NEW_PROCESS_GROUP
+                        ),
+                    )
+                    return
+                except Exception:
+                    pass
             print(
-                "PySide6 not installed — running without the mic status window. "
-                "Install: pip install PySide6\n",
+                "PySide6 GUI unavailable - running without the mic status window.\n",
                 e,
             )
+    _fallback_reason = (os.getenv("VRC_RT_GUI_FALLBACK_REASON") or "").strip()
+    if _fallback_reason:
+        print(
+            "GUI startup failed, so the app opened in console mode instead.\n"
+            f"Reason: {_fallback_reason}\n"
+        )
     _run_session(
         voice_activity_callback=None,
         mic_backlog_callback=None,
