@@ -139,3 +139,78 @@ class Translator:
         if out is None:
             return ""
         return out.strip()
+
+    def summarize_speaker_meaning(
+        self,
+        text: str,
+        *,
+        previous_utterances: Sequence[str] | None = None,
+    ) -> str:
+        """
+        Backwards-compatible single-text entry point for speaker summaries.
+        """
+        return self.summarize_speaker_batch([text], previous_utterances=previous_utterances)
+
+    def summarize_speaker_batch(
+        self,
+        texts: Sequence[str],
+        *,
+        previous_utterances: Sequence[str] | None = None,
+    ) -> str:
+        """
+        Turn rough speaker ASR into a short, easier-to-follow summary for a batch of lines.
+
+        The model may carefully infer intended meaning from partial or messy transcript text,
+        but should stay conservative when details are unclear.
+        """
+        lines = [str(x).strip() for x in texts if str(x).strip()]
+        if not lines:
+            return ""
+        prev = [str(x).strip() for x in (previous_utterances or []) if str(x).strip()]
+        context_block = ""
+        if prev:
+            context_lines = "\n".join(f"- {line}" for line in prev[-5:])
+            context_block = (
+                "Recent speaker context (oldest to newest):\n"
+                f"{context_lines}\n\n"
+            )
+        system = (
+            "You rewrite rough live speech transcripts into a short, clear summary of what the "
+            "speaker most likely meant. The source may be partial, mistranscribed, or fragmented. "
+            "Use context to piece together the intended meaning as best you can, but do not invent "
+            "specific facts that are not reasonably supported. If something is uncertain, write it "
+            "in a cautious, natural way instead of pretending it is exact. Keep it easy to follow "
+            "for someone reading along live. Reply with only the summary text."
+        )
+        user_content = (
+            "Summarize the likely meaning of this speaker conversation batch.\n"
+            "Rules:\n"
+            "- Prioritize intended meaning and readability over literal wording.\n"
+            "- You may smooth out broken grammar and obvious transcription mistakes.\n"
+            "- If parts seem incomplete, write the most likely meaning cautiously.\n"
+            "- Merge related points together so the result is easier to follow than the raw transcript.\n"
+            "- Keep it concise: a short paragraph or two to five short sentences.\n"
+            "- Return only the summary.\n\n"
+            f"{context_block}"
+            "Current rough transcript batch:\n"
+            + "\n".join(f"- {line}" for line in lines)
+        )
+        try:
+            resp = self._client.responses.create(
+                model=self.model,
+                input=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user_content},
+                ],
+            )
+        except Exception as e:
+            if self._network_error_callback is not None and is_likely_network_error(e):
+                try:
+                    self._network_error_callback()
+                except Exception:
+                    pass
+            raise
+        out = getattr(resp, "output_text", None)
+        if out is None:
+            return ""
+        return out.strip()

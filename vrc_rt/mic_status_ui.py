@@ -411,6 +411,7 @@ class SessionEmitter(QObject):
     mic_context_preview = Signal(str, str)
     game_transcript = Signal(str)
     game_translation = Signal(str, float)
+    game_summary = Signal(str)
     session_finished = Signal()
 
     def notify_voice(self, speaking: bool) -> None:
@@ -450,6 +451,7 @@ class SessionWindow(QWidget):
         self._vad_speaking_visual: bool = False
         self._startup_overlay: StartupLoadingOverlay | None = None
         self._network_error_visible: bool = False
+        self._summary_panel_open: bool = False
 
         self.setWindowTitle("VRChat realtime translation")
         self.setMinimumSize(1080, 830)
@@ -477,6 +479,17 @@ class SessionWindow(QWidget):
         left_split.addWidget(game_heard_box)
         left_split.setStretchFactor(0, 1)
         left_split.setStretchFactor(1, 1)
+
+        self._speaker_summary_panel = QGroupBox("Speakers - likely meaning summary")
+        summary_l = QVBoxLayout(self._speaker_summary_panel)
+        self._game_summary = QPlainTextEdit()
+        self._game_summary.setReadOnly(True)
+        self._game_summary.setPlaceholderText(
+            "A cleaner summary of what the speaker most likely meant will appear here..."
+        )
+        summary_l.addWidget(self._game_summary)
+        self._speaker_summary_panel.setMinimumWidth(260)
+        self._speaker_summary_panel.setVisible(False)
 
         # --- Center: session controls + VAD (fixed-ish width, vertically centered) ---
         center = QWidget()
@@ -628,6 +641,13 @@ class SessionWindow(QWidget):
         api_tab_layout.addWidget(api_group)
         api_tab_layout.addStretch(1)
         tabs.addTab(api_tab, "OpenAI")
+        self._btn_summary_toggle = QPushButton("Summary")
+        self._btn_summary_toggle.setCheckable(True)
+        self._btn_summary_toggle.setMaximumWidth(84)
+        self._btn_summary_toggle.setToolTip(
+            "Show or hide the speaker meaning summary panel on the left."
+        )
+        tabs.setCornerWidget(self._btn_summary_toggle, Qt.Corner.TopRightCorner)
         center_l.addWidget(tabs)
 
         status = QGroupBox("Mic status")
@@ -685,13 +705,16 @@ class SessionWindow(QWidget):
         right_split.setStretchFactor(1, 1)
 
         main_split = QSplitter(Qt.Orientation.Horizontal)
+        self._main_split = main_split
         main_split.addWidget(left_split)
         main_split.addWidget(center)
         main_split.addWidget(right_split)
+        main_split.addWidget(self._speaker_summary_panel)
         main_split.setStretchFactor(0, 2)
         main_split.setStretchFactor(1, 0)
         main_split.setStretchFactor(2, 2)
-        main_split.setSizes([420, 340, 420])
+        main_split.setStretchFactor(3, 1)
+        main_split.setSizes([420, 340, 420, 0])
         root.addWidget(main_split, stretch=1)
 
         emitter.session_audio_ready.connect(self._on_session_audio_ready)
@@ -703,6 +726,7 @@ class SessionWindow(QWidget):
         emitter.mic_context_preview.connect(self._apply_mic_context_preview)
         emitter.game_transcript.connect(self._append_game_heard)
         emitter.game_translation.connect(self._game_typewriter.enqueue)
+        emitter.game_summary.connect(self._append_game_summary)
         emitter.session_finished.connect(self._on_session_finished)
 
         self._btn_start.clicked.connect(self._on_start)
@@ -711,6 +735,7 @@ class SessionWindow(QWidget):
         self._btn_clear_text.clicked.connect(self._on_clear_text)
         self._btn_save_defaults.clicked.connect(self._on_save_defaults)
         self._btn_actions_toggle.toggled.connect(self._toggle_actions_panel)
+        self._btn_summary_toggle.toggled.connect(self._toggle_summary_panel)
 
         self._load_session_defaults()
 
@@ -752,6 +777,7 @@ class SessionWindow(QWidget):
             "speaker_typewriter_speed": float(self._typewriter_speed_spin.value()),
             "use_voice_profile_filter": bool(self._voice_profile_check.isChecked()),
             "voice_profile_tolerance": float(self._voice_profile_strictness_spin.value()),
+            "speaker_summary_panel_open": bool(self._summary_panel_open),
         }
 
     def _save_session_defaults(self) -> None:
@@ -800,6 +826,7 @@ class SessionWindow(QWidget):
                     ),
                 )
             )
+            self._btn_summary_toggle.setChecked(bool(raw.get("speaker_summary_panel_open", False)))
         except Exception:
             pass
 
@@ -844,6 +871,7 @@ class SessionWindow(QWidget):
         self._mic_heard.clear()
         self._mic_tr.clear()
         self._game_heard.clear()
+        self._game_summary.clear()
         self._game_typewriter.reset_for_new_session()
         self._apply_mic_context_preview("", "")
 
@@ -898,6 +926,7 @@ class SessionWindow(QWidget):
                     mic_context_callback=em.mic_context_preview.emit,
                     game_transcript_callback=em.game_transcript.emit,
                     game_translation_callback=em.game_translation.emit,
+                    game_summary_callback=em.game_summary.emit,
                     mic_target_language=lang,
                     mic_device_index_override=mic_dev,
                     game_speaker_hint_override=spk_hint,
@@ -1017,6 +1046,31 @@ class SessionWindow(QWidget):
     @Slot(str)
     def _append_game_heard(self, text: str) -> None:
         self._game_heard.appendPlainText(text)
+
+    @Slot(str)
+    def _append_game_summary(self, text: str) -> None:
+        self._game_summary.setPlainText(text or "")
+
+    @Slot(bool)
+    def _toggle_summary_panel(self, expanded: bool) -> None:
+        """Show/hide the speaker meaning summary panel on the right side."""
+        self._summary_panel_open = bool(expanded)
+        self._speaker_summary_panel.setVisible(self._summary_panel_open)
+        if not self._summary_panel_open:
+            self._main_split.setSizes([420, 340, 420, 0])
+            return
+        sizes = self._main_split.sizes()
+        if len(sizes) != 4:
+            self._main_split.setSizes([420, 340, 360, 320])
+            return
+        self._main_split.setSizes(
+            [
+                max(320, sizes[0]),
+                max(300, sizes[1]),
+                max(320, sizes[2]),
+                max(280, sizes[3] or 320),
+            ]
+        )
 
     @Slot(str, str)
     def _apply_mic_context_preview(self, previous_text: str, current_text: str) -> None:

@@ -356,6 +356,7 @@ def run_system_audio_transcription_loop(
     screen_debug_rms: bool = False,
     game_transcript_callback: Callable[[str], None] | None = None,
     game_translation_callback: Callable[[str, float], None] | None = None,
+    game_summary_callback: Callable[[str], None] | None = None,
 ) -> None:
     """
     Screen/speaker (WASAPI loopback) path: utterance segment, Whisper, translate to English, print only.
@@ -368,6 +369,11 @@ def run_system_audio_transcription_loop(
         min_speech_ms=min_speech_ms,
         max_utterance_ms=max_utterance_ms,
     )
+    game_context_window = max(0, int(os.getenv("GAME_SUMMARY_CONTEXT_WINDOW", "5")))
+    recent_game_utterances: deque[str] = deque(maxlen=game_context_window)
+    game_summary_batch_target = max(1, int(os.getenv("GAME_SUMMARY_BATCH_SIZE", "10")))
+    pending_summary_lines: list[str] = []
+    pending_summary_keys: set[str] = set()
     read_index = 0
     _last_game_whisper_mono = 0.0
     _scr_dbg_last = 0.0
@@ -391,17 +397,35 @@ def run_system_audio_transcription_loop(
                     game_transcript_callback(text)
                 except Exception:
                     pass
-            if not translate_to_english:
-                return
             if game_transcript_is_already_english(text):
                 if verbose_audio_debug():
-                    tprint("[game] langid: already English — skipping translate API.")
+                    tprint("[game] langid: already English â€” skipping translate API.")
                 english = text.strip()
             else:
                 english = translator.translate_to_english(text)
                 if not english:
                     tprint("[game translate] Empty response from API.")
                     return
+            if game_summary_callback is not None:
+                try:
+                    normalized = " ".join(english.strip().lower().split())
+                    if normalized and normalized not in pending_summary_keys:
+                        pending_summary_keys.add(normalized)
+                        pending_summary_lines.append(english.strip())
+                    if len(pending_summary_lines) >= game_summary_batch_target:
+                        summary = translator.summarize_speaker_batch(
+                            pending_summary_lines,
+                            previous_utterances=list(recent_game_utterances),
+                        )
+                        if summary:
+                            game_summary_callback(summary)
+                        pending_summary_lines.clear()
+                        pending_summary_keys.clear()
+                except Exception:
+                    pass
+            recent_game_utterances.append(english)
+            if not translate_to_english:
+                return
             tprint(f"[game -> English] {english}")
             if game_translation_callback is not None:
                 try:
