@@ -5,12 +5,14 @@ from __future__ import annotations
 import io
 import os
 import threading
+from collections.abc import Callable
 
 import numpy as np
 import openai
 
 from vrc_rt.audio_dsp import mono_float32_to_wav_bytes
 from vrc_rt.logging_util import tprint
+from vrc_rt.network_errors import is_likely_network_error
 
 
 class WhisperHandler:
@@ -23,6 +25,7 @@ class WhisperHandler:
         api_key: str | None = None,
         api_model: str | None = None,
         language: str | None = None,
+        network_error_callback: Callable[[], None] | None = None,
     ) -> None:
         """
         Args:
@@ -43,6 +46,7 @@ class WhisperHandler:
         )
         self._language = ((language or "").strip() or (os.getenv("WHISPER_API_LANGUAGE") or "").strip() or None)
         self._transcribe_lock = threading.Lock()
+        self._network_error_callback = network_error_callback
 
     def transcribe(self, audio_16k_mono_float32: np.ndarray) -> str:
         """
@@ -61,7 +65,12 @@ class WhisperHandler:
         try:
             with self._transcribe_lock:
                 result = self._client.audio.transcriptions.create(**kwargs)
-        except openai.APIError as e:
+        except Exception as e:
+            if self._network_error_callback is not None and is_likely_network_error(e):
+                try:
+                    self._network_error_callback()
+                except Exception:
+                    pass
             tprint(f"[whisper api] Transcription failed: {e}")
             raise
         text = getattr(result, "text", None)

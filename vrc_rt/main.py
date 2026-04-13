@@ -32,6 +32,7 @@ from vrc_rt.silero_vad import build_silero_vad_from_env, build_silero_vad_from_e
 from vrc_rt.translator import Translator
 from vrc_rt.voice_profile import load_profile
 from vrc_rt.whisper_api import WhisperHandler
+from vrc_rt.network_errors import build_network_error_message
 
 
 def _mic_input_device_from_env() -> int | None:
@@ -132,6 +133,7 @@ def _run_session(
     *,
     voice_activity_callback: Callable[[bool], None] | None = None,
     session_audio_ready_callback: Callable[[], None] | None = None,
+    network_error_callback: Callable[[str], None] | None = None,
     mic_backlog_callback: Callable[[int], None] | None = None,
     mic_transcript_callback: Callable[[str], None] | None = None,
     mic_translation_callback: Callable[[str], None] | None = None,
@@ -256,6 +258,12 @@ def _run_session(
     if not api_key:
         raise ValueError("OpenAI API key is missing. Add it in the app UI OpenAI tab and save.")
     shared_client = openai.OpenAI(api_key=api_key)
+    def _notify_network_error() -> None:
+        if network_error_callback is not None:
+            try:
+                network_error_callback(build_network_error_message())
+            except Exception:
+                pass
     _api_model = (cfg.whisper_api_model or "whisper-1").strip()
     if verbose_audio_debug():
         print(
@@ -269,10 +277,12 @@ def _run_session(
         client=shared_client,
         api_model=_api_model,
         language=cfg.whisper_api_language.strip(),
+        network_error_callback=_notify_network_error,
     )
     translator = Translator(
         model=(cfg.openai_translation_model or "gpt-5.4-nano").strip(),
         client=shared_client,
+        network_error_callback=_notify_network_error,
     )
     _game_translate = os.getenv("GAME_TRANSLATE_TO_ENGLISH", "1").strip().lower() not in (
         "0",

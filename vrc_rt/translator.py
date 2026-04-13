@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
+from collections.abc import Callable
 
 import openai
+
+from vrc_rt.network_errors import is_likely_network_error
 
 
 class Translator:
@@ -20,6 +23,7 @@ class Translator:
         *,
         client: openai.OpenAI | None = None,
         api_key: str | None = None,
+        network_error_callback: Callable[[], None] | None = None,
     ) -> None:
         if client is not None:
             self._client = client
@@ -33,13 +37,17 @@ class Translator:
                 )
             self._client = openai.OpenAI(api_key=key)
         self.model = (model or os.getenv("OPENAI_TRANSLATION_MODEL") or "gpt-5.4-nano").strip()
+        self._network_error_callback = network_error_callback
         self.system_prompt = (
-            "You rewrite text according to a target output mode. "
-            "The target output mode can be either: "
-            "(1) a real language (French, Japanese, etc.), or "
-            "(2) a style/persona (cartoon pirate, Shakespearean, etc.). "
-            "If it is a style/persona, keep the output in the same language as the input unless "
-            "the user explicitly requests a language change. "
+            "You rewrite text to match a target output mode. "
+            "That mode is either (1) a real language (French, Japanese, etc.) or "
+            "(2) a style or persona (cartoon pirate, Shakespearean, etc.). "
+            "If it is a style or persona, keep the same language as the input unless the user "
+            "clearly asked for a different language. "
+            "Write the way people actually talk — natural and conversational, not stiff or "
+            "word-for-word. Keep the speaker's tone and meaning, but avoid overly literal or "
+            "formal phrasing. Idioms and fuzzy bits should sound like something a native speaker "
+            "would say in that mode, not a clunky gloss. "
             "Reply with only the final rewritten line — no quotes, labels, or explanation."
         )
 
@@ -64,22 +72,31 @@ class Translator:
         user_content = (
             f"Target output mode: {target}.\n"
             "Rules:\n"
-            "- If the target output mode is a style/persona (not a language), keep output in the "
-            "same language as the input.\n"
-            "- If the target output mode is a language, translate into that language.\n"
-            "- Use conversation context only to resolve references and keep flow natural.\n"
-            "- Output only the rewritten current utterance, not any prior lines.\n"
-            "- Preserve meaning and keep it concise for spoken chat.\n\n"
+            "- If the target is a style or persona (not a language), keep the same language as "
+            "the input.\n"
+            "- If the target is a language, say it in that language.\n"
+            "- Use the conversation context only to tie up references and keep it sounding human.\n"
+            "- Return only this utterance, rewritten — not earlier lines.\n"
+            "- Keep it short enough for live chat, but prioritize sounding natural over literal "
+            "fidelity.\n\n"
             f"{context_block}"
             f"Current utterance to rewrite:\n{text.strip()}"
         )
-        resp = self._client.responses.create(
-            model=self.model,
-            input=[
-                {"role": "system", "content": self.system_prompt},
-                {"role": "user", "content": user_content},
-            ],
-        )
+        try:
+            resp = self._client.responses.create(
+                model=self.model,
+                input=[
+                    {"role": "system", "content": self.system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+            )
+        except Exception as e:
+            if self._network_error_callback is not None and is_likely_network_error(e):
+                try:
+                    self._network_error_callback()
+                except Exception:
+                    pass
+            raise
         out = getattr(resp, "output_text", None)
         if out is None:
             return ""
@@ -94,18 +111,30 @@ class Translator:
         if not text.strip():
             return ""
         system = (
-            "You translate user-originated text into clear, natural English. "
-            "The input may be Japanese or any other language, or already English. "
-            "Reply with English only — no quotes, labels, or notes."
+            "Turn this into natural, conversational English. "
+            "Keep the speaker's tone and meaning, but don't translate word-for-word if that "
+            "would sound stiff or formal. Idioms and loose phrases should read the way a native "
+            "English speaker would actually say them. "
+            "The line may be non-English or already English; if it's already fine English, lightly "
+            "smooth it only if needed. "
+            "English only in your reply — no quotes, labels, or notes."
         )
-        user_content = f"Text to render in English:\n{text.strip()}"
-        resp = self._client.responses.create(
-            model=self.model,
-            input=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user_content},
-            ],
-        )
+        user_content = f"Line to put into natural English:\n{text.strip()}"
+        try:
+            resp = self._client.responses.create(
+                model=self.model,
+                input=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user_content},
+                ],
+            )
+        except Exception as e:
+            if self._network_error_callback is not None and is_likely_network_error(e):
+                try:
+                    self._network_error_callback()
+                except Exception:
+                    pass
+            raise
         out = getattr(resp, "output_text", None)
         if out is None:
             return ""

@@ -403,6 +403,7 @@ class SessionEmitter(QObject):
     """Thread-safe: pipeline threads emit lines; UI updates via Qt signals."""
 
     session_audio_ready = Signal()
+    network_error = Signal(str)
     voice_changed = Signal(bool)
     backlog_changed = Signal(int)
     mic_transcript = Signal(str)
@@ -424,6 +425,10 @@ class SessionEmitter(QObject):
         """Signals that capture/workers are running and audio can start flowing."""
         self.session_audio_ready.emit()
 
+    def notify_network_error(self, message: str) -> None:
+        """Forward an internet/API connectivity error to the UI."""
+        self.network_error.emit(message)
+
 
 class SessionWindow(QWidget):
     """
@@ -444,6 +449,7 @@ class SessionWindow(QWidget):
         self._session_thread: threading.Thread | None = None
         self._vad_speaking_visual: bool = False
         self._startup_overlay: StartupLoadingOverlay | None = None
+        self._network_error_visible: bool = False
 
         self.setWindowTitle("VRChat realtime translation")
         self.setMinimumSize(1080, 830)
@@ -689,6 +695,7 @@ class SessionWindow(QWidget):
         root.addWidget(main_split, stretch=1)
 
         emitter.session_audio_ready.connect(self._on_session_audio_ready)
+        emitter.network_error.connect(self._on_network_error)
         emitter.voice_changed.connect(self._apply_vad)
         emitter.backlog_changed.connect(self._apply_backlog)
         emitter.mic_transcript.connect(self._append_mic_heard)
@@ -883,6 +890,7 @@ class SessionWindow(QWidget):
             try:
                 run_fn(
                     session_audio_ready_callback=em.notify_session_audio_ready,
+                    network_error_callback=em.notify_network_error,
                     voice_activity_callback=em.notify_voice,
                     mic_backlog_callback=em.notify_backlog,
                     mic_transcript_callback=em.mic_transcript.emit,
@@ -912,6 +920,19 @@ class SessionWindow(QWidget):
         """Fade out the startup overlay once capture and workers are live."""
         if self._startup_overlay is not None:
             self._startup_overlay.fade_out()
+
+    @Slot(str)
+    def _on_network_error(self, message: str) -> None:
+        """Show a clear UI error when internet/API connectivity fails."""
+        if self._startup_overlay is not None:
+            self._startup_overlay.force_hide()
+        if self._network_error_visible:
+            return
+        self._network_error_visible = True
+        try:
+            QMessageBox.critical(self, "Network error", message)
+        finally:
+            self._network_error_visible = False
 
     @Slot()
     def _on_stop(self) -> None:
