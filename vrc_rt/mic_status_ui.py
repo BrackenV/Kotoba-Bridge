@@ -419,7 +419,7 @@ class SessionEmitter(QObject):
         self.voice_changed.emit(speaking)
 
     def notify_backlog(self, pending: int) -> None:
-        """Utterances queued for Whisper + translate + send (including in flight)."""
+        """Utterances queued for ASR + translate + send (including in flight)."""
         self.backlog_changed.emit(pending)
 
     def notify_session_audio_ready(self) -> None:
@@ -465,7 +465,7 @@ class SessionWindow(QWidget):
         mic_heard_l = QVBoxLayout(mic_heard_box)
         self._mic_heard = QPlainTextEdit()
         self._mic_heard.setReadOnly(True)
-        self._mic_heard.setPlaceholderText("Whisper output for your mic…")
+        self._mic_heard.setPlaceholderText("Deepgram output for your mic…")
         mic_heard_l.addWidget(self._mic_heard)
 
         game_heard_box = QGroupBox("Speakers — heard (transcript)")
@@ -541,7 +541,8 @@ class SessionWindow(QWidget):
         self._end_silence_spin.setValue(_default_end_silence_ms_spin())
         self._end_silence_spin.setToolTip(
             "Duration of silence required to close the current speech block and send it to "
-            "Whisper (mic and speaker capture). Increase if sentences split too early; "
+            "the transcription backend (Deepgram for mic, Whisper for speaker capture). "
+            "Increase if sentences split too early; "
             "decrease to flush sooner. Same as END_SILENCE_MS in .env for the default value."
         )
         form.addRow("Silence ends sentence:", self._end_silence_spin)
@@ -609,7 +610,7 @@ class SessionWindow(QWidget):
         api_tab = QWidget()
         api_tab_layout = QVBoxLayout(api_tab)
         api_tab_layout.setContentsMargins(0, 0, 0, 0)
-        api_group = QGroupBox("OpenAI")
+        api_group = QGroupBox("APIs")
         api_form = QFormLayout(api_group)
         cfg = _load_openai_ui_config()
         self._api_key_edit = QLineEdit()
@@ -619,28 +620,46 @@ class SessionWindow(QWidget):
         self._api_key_edit.setToolTip(
             "Stored locally in OSC/app_config.json. Do not share this key."
         )
-        api_form.addRow("API key:", self._api_key_edit)
+        api_form.addRow("OpenAI API key:", self._api_key_edit)
         self._translation_model_edit = QLineEdit()
         self._translation_model_edit.setPlaceholderText("gpt-5.4-nano")
         self._translation_model_edit.setText(cfg.openai_translation_model or "gpt-5.4-nano")
         self._translation_model_edit.setToolTip("Model used for text translation.")
-        api_form.addRow("Translation model:", self._translation_model_edit)
+        api_form.addRow("OpenAI translation model:", self._translation_model_edit)
+        self._deepgram_api_key_edit = QLineEdit()
+        self._deepgram_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self._deepgram_api_key_edit.setPlaceholderText("Deepgram API key")
+        self._deepgram_api_key_edit.setText(cfg.deepgram_api_key)
+        self._deepgram_api_key_edit.setToolTip(
+            "Stored locally in OSC/app_config.json. Used only for microphone transcription."
+        )
+        api_form.addRow("Deepgram API key:", self._deepgram_api_key_edit)
+        self._deepgram_model_edit = QLineEdit()
+        self._deepgram_model_edit.setPlaceholderText("nova-3")
+        self._deepgram_model_edit.setText(cfg.deepgram_model or "nova-3")
+        self._deepgram_model_edit.setToolTip("Model used for microphone speech transcription.")
+        api_form.addRow("Deepgram mic model:", self._deepgram_model_edit)
+        self._deepgram_language_edit = QLineEdit()
+        self._deepgram_language_edit.setPlaceholderText("Optional, e.g. en, ja")
+        self._deepgram_language_edit.setText(cfg.deepgram_language or "en")
+        self._deepgram_language_edit.setToolTip("Optional microphone transcription language hint.")
+        api_form.addRow("Deepgram mic language:", self._deepgram_language_edit)
         self._whisper_model_edit = QLineEdit()
         self._whisper_model_edit.setPlaceholderText("whisper-1")
         self._whisper_model_edit.setText(cfg.whisper_api_model or "whisper-1")
-        self._whisper_model_edit.setToolTip("Model used for speech transcription.")
-        api_form.addRow("Whisper model:", self._whisper_model_edit)
+        self._whisper_model_edit.setToolTip("Model used for speaker/loopback speech transcription.")
+        api_form.addRow("Whisper speaker model:", self._whisper_model_edit)
         self._whisper_language_edit = QLineEdit()
         self._whisper_language_edit.setPlaceholderText("Optional, e.g. en, ja")
         self._whisper_language_edit.setText(cfg.whisper_api_language or "")
-        self._whisper_language_edit.setToolTip("Optional transcription language hint.")
-        api_form.addRow("Whisper language hint:", self._whisper_language_edit)
-        self._btn_save_api_key = QPushButton("Save OpenAI settings")
+        self._whisper_language_edit.setToolTip("Optional speaker transcription language hint.")
+        api_form.addRow("Whisper speaker language:", self._whisper_language_edit)
+        self._btn_save_api_key = QPushButton("Save API settings")
         self._btn_save_api_key.clicked.connect(self._on_save_api_key)
         api_form.addRow(self._btn_save_api_key)
         api_tab_layout.addWidget(api_group)
         api_tab_layout.addStretch(1)
-        tabs.addTab(api_tab, "OpenAI")
+        tabs.addTab(api_tab, "API")
         self._btn_summary_toggle = QPushButton("Summary")
         self._btn_summary_toggle.setCheckable(True)
         self._btn_summary_toggle.setMaximumWidth(84)
@@ -843,10 +862,14 @@ class SessionWindow(QWidget):
 
     @Slot()
     def _on_save_api_key(self) -> None:
-        """Save OpenAI settings entered in UI to app_config.json for subsequent runs."""
+        """Save API settings entered in UI to app_config.json for subsequent runs."""
         raw = self._api_key_edit.text().strip()
         if not raw:
             QMessageBox.warning(self, "Missing API key", "Enter an OpenAI API key before saving.")
+            return
+        dg_raw = self._deepgram_api_key_edit.text().strip()
+        if not dg_raw:
+            QMessageBox.warning(self, "Missing API key", "Enter a Deepgram API key before saving.")
             return
         try:
             save_app_config(
@@ -855,12 +878,15 @@ class SessionWindow(QWidget):
                     openai_translation_model=self._translation_model_edit.text().strip() or "gpt-5.4-nano",
                     whisper_api_model=self._whisper_model_edit.text().strip() or "whisper-1",
                     whisper_api_language=self._whisper_language_edit.text().strip(),
+                    deepgram_api_key=dg_raw,
+                    deepgram_model=self._deepgram_model_edit.text().strip() or "nova-3",
+                    deepgram_language=self._deepgram_language_edit.text().strip() or "en",
                 )
             )
             QMessageBox.information(
                 self,
                 "Saved",
-                "OpenAI settings have been saved to app_config.json.",
+                "API settings have been saved to app_config.json.",
             )
         except Exception as e:
             QMessageBox.critical(self, "Save failed", f"Could not write app_config.json:\n{e}")
@@ -1032,7 +1058,7 @@ class SessionWindow(QWidget):
     @Slot(int)
     def _apply_backlog(self, n: int) -> None:
         self._queue_label.setText(
-            f"Sentences queued (Whisper/translate): {max(0, int(n))}"
+            f"Sentences queued (ASR/translate): {max(0, int(n))}"
         )
 
     @Slot(str)

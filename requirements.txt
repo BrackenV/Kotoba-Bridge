@@ -3,5 +3,6 @@ numpy
 sounddevice
 soundcard
 openai
+deepgram-sdk
 python-osc
 PySide6

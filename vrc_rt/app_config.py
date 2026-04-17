@@ -22,6 +22,9 @@ class AppConfig:
     openai_translation_model: str = "gpt-5.4-nano"
     whisper_api_model: str = "whisper-1"
     whisper_api_language: str = ""
+    deepgram_api_key: str = ""
+    deepgram_model: str = "nova-3"
+    deepgram_language: str = "en"
 
 
 def load_app_config() -> AppConfig:
@@ -40,6 +43,9 @@ def load_app_config() -> AppConfig:
             ).strip(),
             whisper_api_model=str(raw.get("whisper_api_model", "whisper-1") or "whisper-1").strip(),
             whisper_api_language=str(raw.get("whisper_api_language", "") or "").strip(),
+            deepgram_api_key=str(raw.get("deepgram_api_key", "") or "").strip(),
+            deepgram_model=str(raw.get("deepgram_model", "nova-3") or "nova-3").strip(),
+            deepgram_language=str(raw.get("deepgram_language", "en") or "en").strip(),
         )
     except Exception:
         return AppConfig()
@@ -56,6 +62,9 @@ def save_app_config(cfg: AppConfig) -> None:
                 "openai_translation_model": cfg.openai_translation_model.strip() or "gpt-5.4-nano",
                 "whisper_api_model": cfg.whisper_api_model.strip() or "whisper-1",
                 "whisper_api_language": cfg.whisper_api_language.strip(),
+                "deepgram_api_key": cfg.deepgram_api_key.strip(),
+                "deepgram_model": cfg.deepgram_model.strip() or "nova-3",
+                "deepgram_language": cfg.deepgram_language.strip() or "en",
             },
             indent=2,
         )

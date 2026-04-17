@@ -43,6 +43,6 @@ def is_likely_network_error(exc: BaseException) -> bool:
 def build_network_error_message() -> str:
     """User-facing copy for internet-related OpenAI failures."""
     return (
-        "Network error: Whisper/OpenAI could not reach the internet.\n\n"
+        "Network error: Deepgram/OpenAI could not reach the internet.\n\n"
         "Please check your connection and try again."
     )

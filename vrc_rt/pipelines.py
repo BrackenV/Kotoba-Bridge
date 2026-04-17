@@ -9,6 +9,7 @@ import time
 import traceback
 from collections import deque
 from collections.abc import Callable
+from typing import Protocol
 
 import numpy as np
 
@@ -27,9 +28,15 @@ from vrc_rt.whisper_api import WhisperHandler
 _MIC_TRANSCRIBE_STOP = object()
 
 
+class SpeechTranscriber(Protocol):
+    """Minimal ASR interface shared by mic transcription backends."""
+
+    def transcribe(self, audio_16k_mono_float32: np.ndarray) -> str: ...
+
+
 def run_utterance_transcription_loop(
     listener: AudioListener,
-    whisper_handler: WhisperHandler,
+    transcriber: SpeechTranscriber,
     translator: Translator,
     osc_handler: OSCConnectionHandler,
     stop_event: threading.Event,
@@ -49,7 +56,7 @@ def run_utterance_transcription_loop(
 ) -> None:
     """
     Mic path: poll blocks, utterance detect, enqueue segments for a worker thread
-    (Whisper + translate + OSC) so capture stays real-time; optional backlog counter for UI.
+    (ASR + translate + OSC) so capture stays real-time; optional backlog counter for UI.
     """
     transcribe_q: queue.Queue[np.ndarray | object] = queue.Queue()
     pending_count = 0
@@ -170,7 +177,7 @@ def run_utterance_transcription_loop(
                 tprint(f"[mic] Skipping near-silence segment ({reason})")
             return
         try:
-            text = whisper_handler.transcribe(segment)
+            text = transcriber.transcribe(segment)
             if not text:
                 if idle_dots is not None:
                     _defer_clear_dots_if_no_follow_up_speech()

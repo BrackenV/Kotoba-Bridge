@@ -21,6 +21,7 @@ from vrc_rt.devices import (
     resolve_game_audio_speaker_hint,
 )
 from vrc_rt.audio_idle import IdleDots
+from vrc_rt.deepgram_api import DeepgramHandler
 from vrc_rt.logging_util import verbose_audio_debug
 from vrc_rt.osc_handler import OSCConnectionHandler
 from vrc_rt.pipelines import (
@@ -257,7 +258,7 @@ def _run_session(
     cfg = load_app_config()
     api_key = cfg.openai_api_key.strip()
     if not api_key:
-        raise ValueError("OpenAI API key is missing. Add it in the app UI OpenAI tab and save.")
+        raise ValueError("OpenAI API key is missing. Add it in the app UI API tab and save.")
     shared_client = openai.OpenAI(api_key=api_key)
     def _notify_network_error() -> None:
         if network_error_callback is not None:
@@ -266,18 +267,29 @@ def _run_session(
             except Exception:
                 pass
     _api_model = (cfg.whisper_api_model or "whisper-1").strip()
+    _deepgram_model = (cfg.deepgram_model or "nova-3").strip()
     if verbose_audio_debug():
         print(
-            f"Transcription: OpenAI API ({_api_model!r}) for mic + screen. "
+            f"Transcription: Deepgram ({_deepgram_model!r}) for mic, "
+            f"OpenAI API ({_api_model!r}) for screen. "
             f"GAME_WHISPER_THROTTLE_SEC default 0.65s (0 = off). "
-            f"Optional spoken language hint is configurable in the UI OpenAI tab.\n"
+            "Optional language hints are configurable in the UI API tab.\n"
         )
     else:
-        print(f"Transcription: OpenAI API ({_api_model!r}).\n")
+        print(
+            f"Transcription: mic -> Deepgram ({_deepgram_model!r}), "
+            f"speakers -> OpenAI ({_api_model!r}).\n"
+        )
     whisper_handler = WhisperHandler(
         client=shared_client,
         api_model=_api_model,
         language=cfg.whisper_api_language.strip(),
+        network_error_callback=_notify_network_error,
+    )
+    mic_transcriber = DeepgramHandler(
+        api_key=cfg.deepgram_api_key.strip(),
+        model=_deepgram_model,
+        language=cfg.deepgram_language.strip(),
         network_error_callback=_notify_network_error,
     )
     translator = Translator(
@@ -361,7 +373,7 @@ def _run_session(
 
     mic_worker = threading.Thread(
         target=run_utterance_transcription_loop,
-        args=(audio_listener, whisper_handler, translator, handler, stop),
+        args=(audio_listener, mic_transcriber, translator, handler, stop),
         kwargs={
             "target_language": mic_tl,
             "end_silence_ms": _end_ms,
